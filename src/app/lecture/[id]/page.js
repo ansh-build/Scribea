@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, use } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { getLecture, updateLecture } from '@/lib/db';
 import ReactMarkdown from 'react-markdown';
