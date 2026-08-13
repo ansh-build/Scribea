@@ -201,14 +201,32 @@ export default function RecordPage() {
 
       const recorder = new AudioRecorder();
 
+      // Handle unexpected recording stop (e.g., audio source disconnected,
+      // user stopped sharing screen, or browser ended the capture)
+      recorder.onUnexpectedStop = (reason) => {
+        console.warn('Recording stopped unexpectedly:', reason);
+        if (recognitionRef.current) {
+          try { recognitionRef.current.stop(); } catch (e) { /* ignore */ }
+          recognitionRef.current = null;
+        }
+        recorderRef.current = null;
+        setRecordingState('idle');
+        setError(`Recording stopped: ${reason}. Please check your audio source and try again.`);
+      };
+
       await recorder.start(audioMode);
       recorderRef.current = recorder;
 
-      // Start Web Speech API for transcription
-      const recognition = startSpeechRecognition();
-      if (recognition) {
-        recognition.start();
-        recognitionRef.current = recognition;
+      // Start Web Speech API for transcription (non-critical — recording
+      // continues even if speech recognition fails to start)
+      try {
+        const recognition = startSpeechRecognition();
+        if (recognition) {
+          recognition.start();
+          recognitionRef.current = recognition;
+        }
+      } catch (speechErr) {
+        console.warn('Speech recognition failed to start:', speechErr);
       }
 
       // Create lecture in DB
@@ -220,9 +238,15 @@ export default function RecordPage() {
       setRecordingState('recording');
     } catch (err) {
       console.error('Recording failed:', err);
+      // Clean up recorder if it was already started
+      if (recorderRef.current) {
+        recorderRef.current.cleanup();
+        recorderRef.current = null;
+      }
       setError(err.message || 'Failed to access microphone. Please allow microphone permissions.');
     }
   }
+
 
   // Pause/Resume
   function handlePauseResume() {

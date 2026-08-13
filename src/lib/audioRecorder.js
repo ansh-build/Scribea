@@ -11,11 +11,13 @@ export class AudioRecorder {
     this.startTime = null;
     this.pausedDuration = 0;
     this.pauseStart = null;
-    this.state = 'inactive'; // inactive, recording, paused
+    this.state = 'inactive'; // inactive, recording, paused, stopping
     this.onDataAvailable = null;
+    this.onUnexpectedStop = null; // Callback when recording stops unexpectedly
     this.analyser = null;
     this.audioContext = null;
     this.dataArray = null;
+    this._displayStream = null; // Store display stream for cleanup
   }
 
   /**
@@ -41,15 +43,26 @@ export class AudioRecorder {
         video: true,  // Some browsers require video to be true
         audio: true,
       });
-      // We only need the audio tracks
-      // Stop video tracks to save resources
-      displayStream.getVideoTracks().forEach(track => track.stop());
 
       const audioTracks = displayStream.getAudioTracks();
       if (audioTracks.length === 0) {
-        return null; // User didn't share audio
+        // No audio shared — stop everything and return null
+        displayStream.getTracks().forEach(track => track.stop());
+        return null;
       }
-      return displayStream;
+
+      // IMPORTANT: Disable video tracks instead of stopping them.
+      // Stopping video tracks from getDisplayMedia causes Chrome to end the
+      // entire capture session (including audio), which auto-stops the recording.
+      displayStream.getVideoTracks().forEach(track => {
+        track.enabled = false;
+      });
+
+      // Store the full display stream so we can stop ALL tracks during cleanup
+      this._displayStream = displayStream;
+
+      // Return an audio-only stream for recording
+      return new MediaStream(audioTracks);
     } catch {
       return null;
     }
@@ -118,6 +131,13 @@ export class AudioRecorder {
       }
     };
 
+    // Detect unexpected MediaRecorder stop (e.g., browser ended the stream)
+    this.mediaRecorder.onstop = () => {
+      if (this.state === 'recording' || this.state === 'paused') {
+        this._handleUnexpectedStop('Recording stopped unexpectedly');
+      }
+    };
+
     this.mediaRecorder.start(5000); // Collect data every 5 seconds
     this.startTime = Date.now();
     this.pausedDuration = 0;
@@ -125,6 +145,28 @@ export class AudioRecorder {
 
     // Store all streams for cleanup
     this._allStreams = streams;
+
+    // Listen for audio tracks ending unexpectedly (e.g., user stops sharing
+    // tab, permission revoked, or audio device disconnected)
+    this._allStreams.forEach(stream => {
+      stream.getAudioTracks().forEach(track => {
+        track.addEventListener('ended', () => {
+          if (this.state === 'recording' || this.state === 'paused') {
+            this._handleUnexpectedStop('Audio source disconnected');
+          }
+        });
+      });
+    });
+  }
+
+  /**
+   * Handle unexpected recording stop and notify via callback
+   */
+  _handleUnexpectedStop(reason) {
+    if (this.onUnexpectedStop) {
+      this.onUnexpectedStop(reason);
+    }
+    this.cleanup();
   }
 
   /**
@@ -178,6 +220,9 @@ export class AudioRecorder {
         return;
       }
 
+      // Mark as 'stopping' so the unexpected-stop handler doesn't double-fire
+      this.state = 'stopping';
+
       this.mediaRecorder.onstop = () => {
         const mimeType = this.getSupportedMimeType();
         const audioBlob = new Blob(this.audioChunks, { type: mimeType });
@@ -216,6 +261,11 @@ export class AudioRecorder {
       this._allStreams.forEach(stream => {
         stream.getTracks().forEach(track => track.stop());
       });
+    }
+    // Stop the full display stream (including disabled video tracks)
+    if (this._displayStream) {
+      this._displayStream.getTracks().forEach(track => track.stop());
+      this._displayStream = null;
     }
     if (this.stream) {
       this.stream.getTracks().forEach(track => track.stop());
